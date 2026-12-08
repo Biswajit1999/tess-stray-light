@@ -21,13 +21,21 @@ HEX256 = re.compile(r"[0-9a-fA-F]{64}")
 
 def audit(manifest: Path, raw_dir: Path) -> dict:
     with manifest.open(newline="", encoding="utf-8-sig") as handle:
-        rows = list(csv.DictReader(handle))
+        reader = csv.DictReader(handle, strict=True)
+        fields = reader.fieldnames or []
+        required = {"product_id", "sha256", "file_size_bytes"}
+        if len(fields) != len(set(fields)) or not required.issubset(fields):
+            raise ValueError("manifest requires unique headers and all receipt fields")
+        rows = list(reader)
     if not rows:
         raise ValueError("empty observation manifest")
     seen = set()
     records = []
     for row in rows:
-        product = row.get("product_id", "")
+        product = row.get("product_id") or ""
+        if None in row or any(value is None for value in row.values()):
+            records.append({"product_id": product, "status": "invalid_receipt"})
+            continue
         checksum = row.get("sha256", "")
         try:
             size = int(row.get("file_size_bytes", ""))
@@ -82,6 +90,33 @@ def self_test() -> None:
         manifest.write_text(header + "../unsafe," + checksum + ",10\n", encoding="utf-8")
         assert audit(manifest, root)["records"][0]["status"] == "invalid_receipt"
 
+        # Structural corruption must not be treated as a valid receipt.
+        for invalid_header in (
+            "product_id,sha256,sha256,file_size_bytes\n",
+            "product_id,sha256\n",
+        ):
+            manifest.write_text(invalid_header + row, encoding="utf-8")
+            try:
+                audit(manifest, root)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("invalid manifest header accepted")
+        manifest.write_text(header + row.rstrip("\n") + ",extra\n", encoding="utf-8")
+        assert audit(manifest, root)["records"][0]["status"] == "invalid_receipt"
+        manifest.write_text(
+            "product_id,file_size_bytes,sha256\n" + f"{product},{len(payload)}\n",
+            encoding="utf-8",
+        )
+        assert audit(manifest, root)["records"][0]["status"] == "invalid_receipt"
+        manifest.write_text(header + '"unterminated\n', encoding="utf-8")
+        try:
+            audit(manifest, root)
+        except csv.Error:
+            pass
+        else:
+            raise AssertionError("malformed quoted record accepted")
+
 
 def main() -> int:
     root = Path(__file__).resolve().parents[1]
@@ -92,9 +127,13 @@ def main() -> int:
     args = parser.parse_args()
     if args.self_test:
         self_test()
-        print("Six synthetic receipt checks passed.")
+        print("Eleven synthetic receipt checks passed.")
         return 0
-    result = audit(args.manifest, args.raw_dir)
+    try:
+        result = audit(args.manifest, args.raw_dir)
+    except (ValueError, csv.Error) as exc:
+        print(json.dumps({"all_verified": False, "error": str(exc)}, indent=2))
+        return 1
     print(json.dumps(result, indent=2))
     return 0 if result["all_verified"] else 1
 
