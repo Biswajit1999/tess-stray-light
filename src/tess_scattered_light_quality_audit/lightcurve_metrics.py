@@ -51,6 +51,7 @@ class ScatterComparison:
     mad_kept: float
     scatter_ratio_rms: float
     scatter_ratio_mad: float
+    n_nonfinite: int = 0
 
 
 def scatter_comparison(flux: np.ndarray, keep_mask: np.ndarray) -> ScatterComparison:
@@ -58,13 +59,17 @@ def scatter_comparison(flux: np.ndarray, keep_mask: np.ndarray) -> ScatterCompar
 
     scatter_ratio > 1 means the flagged (excluded) cadences were
     contributing excess scatter relative to the kept cadences.
+    Counts refer to finite normalized flux only; n_nonfinite records unusable
+    cadences separately, regardless of the quality mask.
     """
     norm = normalized_flux(flux)
     keep_mask = np.asarray(keep_mask, dtype=bool)
     if keep_mask.shape != norm.shape:
         raise InsufficientDataError("scatter_comparison: keep_mask shape does not match flux shape")
 
-    kept = norm[keep_mask & np.isfinite(norm)]
+    finite = np.isfinite(norm)
+    n_all = int(np.count_nonzero(finite))
+    kept = norm[keep_mask & finite]
     if kept.size < 2:
         raise InsufficientDataError("scatter_comparison: fewer than 2 cadences survive the mask policy")
 
@@ -74,9 +79,10 @@ def scatter_comparison(flux: np.ndarray, keep_mask: np.ndarray) -> ScatterCompar
     mad_kept = mad(kept)
 
     return ScatterComparison(
-        n_all=int(norm.size),
+        n_all=n_all,
         n_kept=int(kept.size),
-        n_excluded=int(norm.size - kept.size),
+        n_excluded=n_all - int(kept.size),
+        n_nonfinite=int(norm.size) - n_all,
         rms_all=rms_all,
         rms_kept=rms_kept,
         mad_all=mad_all,
